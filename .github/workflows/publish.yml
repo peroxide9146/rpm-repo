@@ -1,3 +1,4 @@
+
 name: Publish third-party RPM repository
 
 on:
@@ -61,6 +62,84 @@ jobs:
               '
           done
 
+      - name: Sign repository metadata
+        shell: bash
+        env:
+          RPM_REPO_SIGNING_KEY: ${{ secrets.RPM_REPO_SIGNING_KEY }}
+          RPM_REPO_SIGNING_PASSPHRASE: ${{ secrets.RPM_REPO_SIGNING_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+
+          fingerprint="CAE57E8B6161F5E31B4C98CA360DD54F5AF88710"
+
+          # Ensure the required secrets are available.
+          : "${RPM_REPO_SIGNING_KEY:?Missing RPM_REPO_SIGNING_KEY secret}"
+          : "${RPM_REPO_SIGNING_PASSPHRASE:?Missing RPM_REPO_SIGNING_PASSPHRASE secret}"
+
+          # Prepare an isolated GnuPG home directory.
+          export GNUPGHOME="$RUNNER_TEMP/rpm-repo-gnupg"
+          install -d -m 700 "$GNUPGHOME"
+
+          # Import the repository signing key.
+          printf '%s' "$RPM_REPO_SIGNING_KEY" | gpg --batch --import
+
+          # Verify that the expected private key was imported.
+          imported_fingerprint="$(
+            gpg --batch --with-colons --list-secret-keys "$fingerprint" |
+              awk -F: '$1 == "fpr" { print $10; exit }'
+          )"
+
+          if [[ "$imported_fingerprint" != "$fingerprint" ]]; then
+            echo "::error::Repository signing key fingerprint mismatch."
+            exit 1
+          fi
+
+          # createrepo_c runs inside Docker as root. Restore ownership
+          # so the GitHub Actions runner can write the signature files.
+          sudo chown -R "$(id -u):$(id -g)" public
+
+          signed_arches=()
+
+          for arch_dir in public/*; do
+            [[ -d "$arch_dir" ]] || continue
+
+            repodata="$arch_dir/repodata"
+            repomd="$repodata/repomd.xml"
+
+            [[ -f "$repomd" ]] || continue
+
+            echo "Signing metadata for $(basename "$arch_dir")..."
+
+            # Export the public key alongside the repository metadata.
+            gpg --batch --armor --export "$fingerprint" \
+              > "$repodata/repomd.xml.key"
+
+            # Create an ASCII-armoured detached signature.
+            printf '%s\n' "$RPM_REPO_SIGNING_PASSPHRASE" |
+              gpg --batch --yes \
+                --pinentry-mode loopback \
+                --passphrase-fd 0 \
+                --local-user "$fingerprint" \
+                --armor \
+                --detach-sign \
+                --output "$repodata/repomd.xml.asc" \
+                "$repomd"
+
+            # Verify the signature before publishing.
+            gpg --batch --verify \
+              "$repodata/repomd.xml.asc" \
+              "$repomd"
+
+            signed_arches+=("$(basename "$arch_dir")")
+          done
+
+          if [[ "${#signed_arches[@]}" -eq 0 ]]; then
+            echo "::error::No repository metadata was found to sign."
+            exit 1
+          fi
+
+          echo "Successfully signed architectures: ${signed_arches[*]}"
+
       - name: Create repository landing page
         run: |
           cat > public/index.html <<'HTML'
@@ -85,3 +164,4 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
