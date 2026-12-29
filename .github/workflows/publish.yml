@@ -1,0 +1,87 @@
+name: Publish third-party RPM repository
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "packages/**"
+      - "scripts/**"
+      - "requirements.txt"
+      - ".github/workflows/publish.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Fetch configured RPMs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/fetch_packages.py
+
+      - name: Generate RPM-MD metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch_dir in public/*; do
+            [[ -d "$arch_dir" ]] || continue
+            docker run --rm \
+              -v "$GITHUB_WORKSPACE/$arch_dir:/repo" \
+              fedora:latest \
+              bash -euxo pipefail -c '
+                dnf -y install createrepo_c
+                createrepo_c --checksum sha256 --no-database /repo
+              '
+          done
+
+      - name: Create repository landing page
+        run: |
+          cat > public/index.html <<'HTML'
+          <!doctype html>
+          <html lang="en">
+          <meta charset="utf-8">
+          <title>Third-party RPM repository</title>
+          <h1>Third-party RPM repository</h1>
+          <p>Unofficial collection of upstream RPM packages.</p>
+          <ul>
+            <li><a href="x86_64/">x86_64</a></li>
+            <li><a href="aarch64/">aarch64</a></li>
+          </ul>
+          HTML
+          touch public/.nojekyll
+
+      - name: Upload Pages artefact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
