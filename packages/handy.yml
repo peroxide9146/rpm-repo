@@ -1,0 +1,15 @@
+name: handy
+enabled: true
+
+source:
+  type: github-release
+  repository: cjpais/Handy
+  channel: stable
+
+assets:
+  x86_64: '(?i)^Handy-.*\.x86_64\.rpm$'
+  aarch64: '(?i)^Handy-.*\.aarch64\.rpm$'
+
+verification:
+  method: github-digest
+  required: true
